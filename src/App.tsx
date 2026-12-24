@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { joinRoom, type Room } from 'trystero/torrent';
+import { joinRoom } from 'trystero';
 import type {
   BroadcastState,
   CameraSource,
@@ -22,6 +22,8 @@ const STATUS_OPTIONS: VarStatus[] = [
   'GOAL LINE CHECK',
   'MISTAKEN IDENTITY',
 ];
+
+type RoomHandle = ReturnType<typeof joinRoom>;
 
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -111,10 +113,10 @@ export default function App() {
   const altVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const roomRef = useRef<Room | null>(null);
-  const sendStateRef = useRef<((data: BroadcastState, targetPeers?: string[]) => void) | null>(null);
+  const roomRef = useRef<RoomHandle | null>(null);
+  const sendStateRef = useRef<((data: BroadcastState, targetPeers?: string | string[]) => void) | null>(null);
   const sendCamMetaRef = useRef<
-    ((data: { code: string; name: string }, targetPeers?: string[]) => void) | null
+    ((data: { code: string; name: string }, targetPeers?: string | string[]) => void) | null
   >(null);
 
   const stateRef = useRef(state);
@@ -163,20 +165,20 @@ export default function App() {
   }, [state.clockSec]);
 
   useEffect(() => {
-    const room = joinRoom({ appId: 'svar-street-var-v3' }, roomCode);
+    const room = joinRoom({ appId: 'svar-street-var-v4' }, roomCode);
     roomRef.current = room;
     setConnected(true);
 
-    const [sendState, getState] = room.makeAction<BroadcastState>('varState');
-    const [sendCamMeta, getCamMeta] = room.makeAction<{ code: string; name: string }>('camMeta');
-    sendStateRef.current = sendState;
-    sendCamMetaRef.current = sendCamMeta;
+    const stateAction = room.makeAction<BroadcastState>('varState');
+    const camMetaAction = room.makeAction<{ code: string; name: string }>('camMeta');
+    sendStateRef.current = stateAction.send;
+    sendCamMetaRef.current = camMetaAction.send;
 
-    getState((incoming) => {
+    stateAction.onMessage((incoming) => {
       setState(incoming);
     });
 
-    getCamMeta((meta, peerId) => {
+    camMetaAction.onMessage((meta, peerId) => {
       setCameras((prev) => {
         const next = prev.filter((c) => c.peerId !== peerId);
         next.push({
@@ -189,25 +191,28 @@ export default function App() {
       });
     });
 
-    room.onPeerJoin((peerId) => {
+    room.onUserJoin((peerId) => {
       if (view === 'room') {
-        sendState(stateRef.current, [peerId]);
+        stateAction.send(stateRef.current, peerId);
       }
       if (camMetaRef.current.live) {
-        sendCamMeta({ code: camMetaRef.current.code, name: camMetaRef.current.name }, [peerId]);
+        camMetaAction.send(
+          { code: camMetaRef.current.code, name: camMetaRef.current.name },
+          peerId
+        );
         if (localStreamRef.current) {
           room.addStream(localStreamRef.current, peerId);
         }
       }
     });
 
-    room.onPeerLeave((peerId) => {
+    room.onUserLeave((peerId) => {
       remoteStreamsRef.current.delete(peerId);
       setCameras((prev) => prev.filter((c) => c.peerId !== peerId));
       setStreamTick((t) => t + 1);
     });
 
-    room.onPeerStream((stream, peerId) => {
+    room.onStream((stream, peerId) => {
       remoteStreamsRef.current.set(peerId, stream);
       setCameras((prev) => {
         if (prev.some((c) => c.peerId === peerId)) return prev;
@@ -621,7 +626,6 @@ export default function App() {
 
       {renderBroadcastStage(false)}
 
-      {/* Taskbar nổi chọn nhanh công cụ kẻ vạch */}
       <div className="line-taskbar">
         <span className="taskbar-label">Kẻ vạch</span>
         <button

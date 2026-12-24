@@ -123,7 +123,6 @@ button, input, select {
   font-size: 13px;
 }
 
-/* Taskbar chọn kẻ vạch nổi trên khung hình */
 .line-taskbar {
   position: sticky;
   bottom: 12px;
