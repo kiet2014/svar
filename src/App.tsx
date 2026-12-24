@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { joinRoom } from 'trystero/torrent';
+import { joinRoom, type Room } from 'trystero/torrent';
 import type {
   BroadcastState,
   CameraSource,
@@ -94,6 +94,7 @@ export default function App() {
   const [cameras, setCameras] = useState<CameraSource[]>([]);
 
   const [drawKind, setDrawKind] = useState<LineKind>('goalline');
+  const [drawEnabled, setDrawEnabled] = useState(true);
   const [pendingPt, setPendingPt] = useState<{ x: number; y: number } | null>(null);
   const [clockInput, setClockInput] = useState('70:13');
   const [noteInput, setNoteInput] = useState('');
@@ -110,7 +111,7 @@ export default function App() {
   const altVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const roomRef = useRef<ReturnType<typeof joinRoom> | null>(null);
+  const roomRef = useRef<Room | null>(null);
   const sendStateRef = useRef<((data: BroadcastState, targetPeers?: string[]) => void) | null>(null);
   const sendCamMetaRef = useRef<
     ((data: { code: string; name: string }, targetPeers?: string[]) => void) | null
@@ -145,7 +146,6 @@ export default function App() {
     window.history.replaceState({}, '', u.toString());
   }, [roomCode, view]);
 
-  // Match clock ticker (Room controls time; Output mirrors via P2P)
   useEffect(() => {
     if (view !== 'room' || !state.clockRunning) return;
     const id = window.setInterval(() => {
@@ -162,9 +162,8 @@ export default function App() {
     setClockInput(formatClock(state.clockSec));
   }, [state.clockSec]);
 
-  // Join WebRTC P2P room via Trystero
   useEffect(() => {
-    const room = joinRoom({ appId: 'svar-street-var-v2' }, roomCode);
+    const room = joinRoom({ appId: 'svar-street-var-v3' }, roomCode);
     roomRef.current = room;
     setConnected(true);
 
@@ -279,7 +278,6 @@ export default function App() {
     }
   }, [state.activeCamPeerId, state.altCamPeerId, state.replayMode, view, streamTick]);
 
-  // Draw goal line guides + VAR lines on canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -291,7 +289,6 @@ export default function App() {
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Optional perspective goal-line reference guides
     if (state.showGoalLineGuides) {
       ctx.save();
       ctx.setLineDash([7, 7]);
@@ -352,7 +349,7 @@ export default function App() {
   }, [state.lines, state.showGoalLineGuides, pendingPt, state.zoom, state.pan, view]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (view !== 'room') return;
+    if (view !== 'room' || !drawEnabled) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pt = {
       x: (e.clientX - rect.left) / rect.width,
@@ -375,6 +372,14 @@ export default function App() {
       ...prev,
       lines: [...prev.lines, newLine],
       status: drawKind === 'goalline' ? 'GOAL LINE CHECK' : prev.status,
+    }));
+  };
+
+  const undoLastLine = () => {
+    setPendingPt(null);
+    publishState((prev) => ({
+      ...prev,
+      lines: prev.lines.slice(0, -1),
     }));
   };
 
@@ -616,6 +621,73 @@ export default function App() {
 
       {renderBroadcastStage(false)}
 
+      {/* Taskbar nổi chọn nhanh công cụ kẻ vạch */}
+      <div className="line-taskbar">
+        <span className="taskbar-label">Kẻ vạch</span>
+        <button
+          className={`btn ${drawEnabled ? 'active' : ''}`}
+          onClick={() => {
+            setDrawEnabled((v) => !v);
+            setPendingPt(null);
+          }}
+        >
+          {drawEnabled ? 'Đang bật' : 'Đã tắt'}
+        </button>
+        <button
+          className={`btn gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
+          onClick={() => {
+            setDrawEnabled(true);
+            setDrawKind('goalline');
+          }}
+        >
+          Goal Line
+        </button>
+        <button
+          className={`btn danger ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
+          onClick={() => {
+            setDrawEnabled(true);
+            setDrawKind('attack');
+          }}
+        >
+          Line Đỏ
+        </button>
+        <button
+          className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
+          onClick={() => {
+            setDrawEnabled(true);
+            setDrawKind('defense');
+          }}
+        >
+          Line Xanh
+        </button>
+        <button
+          className="btn"
+          onClick={() =>
+            publishState((prev) => ({
+              ...prev,
+              showGoalLineGuides: !prev.showGoalLineGuides,
+            }))
+          }
+        >
+          {state.showGoalLineGuides ? 'Ẩn lưới' : 'Hiện lưới'}
+        </button>
+        <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
+          Hoàn tác
+        </button>
+        <button
+          className="btn danger"
+          onClick={() => {
+            setPendingPt(null);
+            publishState((prev) => ({ ...prev, lines: [] }));
+          }}
+        >
+          Xóa hết
+        </button>
+        <button className="btn active" onClick={freezeCurrentFrame}>
+          Đóng băng
+        </button>
+      </div>
+
       <section className="deck-grid">
         <div className="card">
           <h3>Góc nhìn đã đăng ký ({cameras.length})</h3>
@@ -653,7 +725,7 @@ export default function App() {
         </div>
 
         <div className="card">
-          <h3>Kẻ Vạch Goal Line, Việt Vị & Zoom</h3>
+          <h3>Soi pha & Zoom</h3>
           <div className="row">
             <button className="btn active" onClick={freezeCurrentFrame}>
               Đóng băng khung hình
@@ -664,46 +736,8 @@ export default function App() {
             >
               Về Live
             </button>
-            <button
-              className={`btn gold ${drawKind === 'goalline' ? 'active' : ''}`}
-              onClick={() => setDrawKind('goalline')}
-            >
-              Vạch Goal Line
-            </button>
-            <button
-              className={`btn ${drawKind === 'attack' ? 'danger' : ''}`}
-              onClick={() => setDrawKind('attack')}
-            >
-              Line Đỏ
-            </button>
-            <button
-              className={`btn ${drawKind === 'defense' ? 'active' : ''}`}
-              onClick={() => setDrawKind('defense')}
-            >
-              Line Xanh
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                setPendingPt(null);
-                publishState((prev) => ({ ...prev, lines: [] }));
-              }}
-            >
-              Xóa Line
-            </button>
           </div>
           <div className="row">
-            <button
-              className="btn"
-              onClick={() =>
-                publishState((prev) => ({
-                  ...prev,
-                  showGoalLineGuides: !prev.showGoalLineGuides,
-                }))
-              }
-            >
-              {state.showGoalLineGuides ? 'Tắt lưới Goal Line' : 'Bật lưới Goal Line'}
-            </button>
             <label style={{ fontSize: 12 }}>Zoom: {state.zoom.toFixed(1)}x</label>
             <input
               type="range"

@@ -16,8 +16,8 @@ export type VarStatus =
 export type LineKind = 'attack' | 'defense' | 'goalline';
 
 export interface Point {
-  x: number; // normalized 0..1
-  y: number; // normalized 0..1
+  x: number;
+  y: number;
 }
 
 export interface VarLine {
