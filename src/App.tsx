@@ -585,101 +585,220 @@ export default function App() {
       style={{ '--accent': state.accentColor } as React.CSSProperties}
     >
       <div className={`broadcast-grid ${state.showSideStack ? '' : 'single-col'}`}>
-        <div className="main-screen">
-          {state.showScoreboard && (
-            <div className="scoreboard">
-              {state.logoDataUrl && (
-                <img src={state.logoDataUrl} alt="Logo" className="scoreboard-logo" />
-              )}
-              <span>
-                {state.halfLabel} {formatClock(state.clockSec)}
-              </span>
-              {(state.homeTeam || state.awayTeam) && (
-                <>
-                  <span>{state.homeTeam || 'A'}</span>
-                  <span className="score-pill">{state.homeScore}</span>
-                  <span>-</span>
-                  <span className="score-pill">{state.awayScore}</span>
-                  <span>{state.awayTeam || 'B'}</span>
-                </>
-              )}
-            </div>
-          )}
-
-          {state.matchTitle && <div className="match-tag">{state.matchTitle}</div>}
-
-          {state.replayMode === 'FROZEN' && state.replayDataUrl ? (
-            <img
-              src={state.replayDataUrl}
-              alt="VAR Frozen Frame"
-              className="media-layer"
-              style={{
-                transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
-              }}
-            />
-          ) : mainFrame ? (
-            <img
-              src={mainFrame}
-              alt="Main Cam"
-              className="media-layer"
-              style={{
-                transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
-              }}
-            />
-          ) : (
-            <video
-              ref={mainVideoRef}
-              playsInline
-              muted
-              onLoadedMetadata={() => {
-                if (mainVideoRef.current) {
-                  setVideoDurationSec(mainVideoRef.current.duration || 0);
-                  setHasVideoSource(true);
-                }
-              }}
-              onTimeUpdate={() => {
-                if (mainVideoRef.current) {
-                  setVideoCurrentSec(mainVideoRef.current.currentTime);
-                }
-              }}
-              onPlay={() => setVideoPlaying(true)}
-              onPause={() => setVideoPlaying(false)}
-              className="media-layer"
-              style={{
-                display: hasVideoSource ? 'block' : 'none',
-                transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
-              }}
-            />
-          )}
-
-          {!hasActiveSource && (
-            <div className="empty-state">
-              <div className="empty-state-icon">+</div>
-              <div className="empty-state-title">Chưa có nguồn video hoặc camera</div>
-              <div className="empty-state-sub">
-                Tải video trận đấu lên để tua từng khung hình và kẻ vạch VAR, hoặc mở Góc Cam.
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+          <div className="main-screen">
+            {state.showScoreboard && (
+              <div className="scoreboard">
+                {state.logoDataUrl && (
+                  <img src={state.logoDataUrl} alt="Logo" className="scoreboard-logo" />
+                )}
+                <span>
+                  {state.halfLabel} {formatClock(state.clockSec)}
+                </span>
+                {(state.homeTeam || state.awayTeam) && (
+                  <>
+                    <span>{state.homeTeam || 'A'}</span>
+                    <span className="score-pill">{state.homeScore}</span>
+                    <span>-</span>
+                    <span className="score-pill">{state.awayScore}</span>
+                    <span>{state.awayTeam || 'B'}</span>
+                  </>
+                )}
               </div>
-              {view === 'room' && (
-                <div className="row">
-                  <button
-                    className="btn active"
-                    onClick={() => fileVideoInputRef.current?.click()}
-                  >
-                    + Tải video trận đấu lên
-                  </button>
-                  <button className="btn" onClick={() => setView('cam')}>
-                    Kết nối Camera
-                  </button>
+            )}
+
+            {state.matchTitle && <div className="match-tag">{state.matchTitle}</div>}
+
+            {state.replayMode === 'FROZEN' && state.replayDataUrl ? (
+              <img
+                src={state.replayDataUrl}
+                alt="VAR Frozen Frame"
+                className="media-layer"
+                style={{
+                  transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
+                }}
+              />
+            ) : mainFrame ? (
+              <img
+                src={mainFrame}
+                alt="Main Cam"
+                className="media-layer"
+                style={{
+                  transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
+                }}
+              />
+            ) : (
+              <video
+                ref={mainVideoRef}
+                playsInline
+                muted
+                onLoadedMetadata={() => {
+                  if (mainVideoRef.current) {
+                    setVideoDurationSec(mainVideoRef.current.duration || 0);
+                    setHasVideoSource(true);
+                  }
+                }}
+                onTimeUpdate={() => {
+                  if (mainVideoRef.current) {
+                    setVideoCurrentSec(mainVideoRef.current.currentTime);
+                  }
+                }}
+                onPlay={() => setVideoPlaying(true)}
+                onPause={() => setVideoPlaying(false)}
+                className="media-layer"
+                style={{
+                  display: hasVideoSource ? 'block' : 'none',
+                  transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
+                }}
+              />
+            )}
+
+            {!hasActiveSource && (
+              <div className="empty-state">
+                <div className="empty-state-icon">+</div>
+                <div className="empty-state-title">Chưa có nguồn video hoặc camera</div>
+                <div className="empty-state-sub">
+                  Tải video trận đấu lên để tua từng khung hình và kẻ vạch VAR, hoặc mở Góc Cam.
                 </div>
-              )}
+                {view === 'room' && (
+                  <div className="row">
+                    <button
+                      className="btn active"
+                      onClick={() => fileVideoInputRef.current?.click()}
+                    >
+                      + Tải video trận đấu lên
+                    </button>
+                    <button className="btn" onClick={() => setView('cam')}>
+                      Kết nối Camera
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <canvas
+              ref={canvasRef}
+              className={`line-canvas ${drawEnabled && hasActiveSource ? 'drawing' : ''}`}
+              onClick={handleCanvasClick}
+            />
+          </div>
+
+          {!isFullscreenOutput && (
+            <div className="var-strip" role="toolbar" aria-label="Điều khiển khung hình và kẻ vạch">
+              <button
+                className={`btn ${videoPlaying ? 'active' : ''}`}
+                onClick={togglePlayVideo}
+                disabled={!hasVideoSource && !mainFrame}
+              >
+                {videoPlaying ? 'Tạm dừng' : 'Phát'}
+              </button>
+              <button
+                className="btn"
+                onClick={() => stepFrame(-FRAME_STEP_SEC)}
+                disabled={!hasVideoSource}
+                title="Lùi 1 khung hình"
+              >
+                -1F
+              </button>
+              <button
+                className="btn"
+                onClick={() => stepFrame(FRAME_STEP_SEC)}
+                disabled={!hasVideoSource}
+                title="Tiến 1 khung hình"
+              >
+                +1F
+              </button>
+              <input
+                type="range"
+                className="timeline-range"
+                min={0}
+                max={videoDurationSec || 100}
+                step={0.05}
+                value={Math.min(videoCurrentSec, videoDurationSec || 100)}
+                disabled={!hasVideoSource}
+                onChange={(e) => seekVideo(Number(e.target.value))}
+              />
+              <span className="timeline-time">
+                {formatClock(videoCurrentSec)}/{formatClock(videoDurationSec)}
+              </span>
+
+              <span className="strip-divider" />
+              <span className="toolbar-label">Vạch</span>
+
+              <button
+                className={`btn ${drawEnabled ? 'active' : ''}`}
+                disabled={!hasActiveSource}
+                onClick={() => {
+                  setDrawEnabled((v) => !v);
+                  setPendingPt(null);
+                }}
+              >
+                {drawEnabled ? 'Bật' : 'Tắt'}
+              </button>
+              <button
+                className={`btn tool-gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
+                disabled={!hasActiveSource}
+                onClick={() => {
+                  setDrawEnabled(true);
+                  setDrawKind('goalline');
+                }}
+              >
+                Goal Line
+              </button>
+              <button
+                className={`btn tool-red ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
+                disabled={!hasActiveSource}
+                onClick={() => {
+                  setDrawEnabled(true);
+                  setDrawKind('attack');
+                }}
+              >
+                Line Đỏ
+              </button>
+              <button
+                className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
+                disabled={!hasActiveSource}
+                onClick={() => {
+                  setDrawEnabled(true);
+                  setDrawKind('defense');
+                }}
+              >
+                Line Xanh
+              </button>
+              <button
+                className={`btn ${state.showGoalLineGuides ? 'active' : ''}`}
+                disabled={!hasActiveSource}
+                onClick={() =>
+                  publishState((prev) => ({
+                    ...prev,
+                    showGoalLineGuides: !prev.showGoalLineGuides,
+                  }))
+                }
+              >
+                Lưới
+              </button>
+              <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
+                Hoàn tác
+              </button>
+              <button
+                className="btn"
+                disabled={state.lines.length === 0}
+                onClick={() => {
+                  setPendingPt(null);
+                  publishState((prev) => ({ ...prev, lines: [] }));
+                }}
+              >
+                Xóa
+              </button>
+              <button
+                className="btn active"
+                disabled={!hasActiveSource}
+                onClick={freezeCurrentFrame}
+              >
+                Đóng băng
+              </button>
             </div>
           )}
-
-          <canvas
-            ref={canvasRef}
-            className={`line-canvas ${drawEnabled && hasActiveSource ? 'drawing' : ''}`}
-            onClick={handleCanvasClick}
-          />
         </div>
 
         {state.showSideStack && (
@@ -825,10 +944,16 @@ export default function App() {
           <button className="btn active" onClick={() => setView('broadcast')}>
             Màn Trình Chiếu
           </button>
-          <button className="btn" onClick={() => setView('cam')}>
+          <button
+            className={`btn ${!hasActiveSource ? 'muted-source' : ''}`}
+            onClick={() => setView('cam')}
+          >
             Mở Góc Cam
           </button>
-          <button className="btn" onClick={() => fileVideoInputRef.current?.click()}>
+          <button
+            className={`btn ${!hasActiveSource ? 'muted-source' : ''}`}
+            onClick={() => fileVideoInputRef.current?.click()}
+          >
             Mở Video File
           </button>
           <input
@@ -842,125 +967,6 @@ export default function App() {
       </header>
 
       {renderBroadcastStage(false)}
-
-      <div className="stage-wrap" style={{ paddingTop: 0 }}>
-        {/* Timeline riêng + tua từng khung hình */}
-        <div className="timeline-bar">
-          <button
-            className={`btn ${videoPlaying ? 'active' : ''}`}
-            onClick={togglePlayVideo}
-            disabled={!hasVideoSource && !mainFrame}
-          >
-            {videoPlaying ? 'Tạm dừng' : 'Phát'}
-          </button>
-          <button
-            className="btn"
-            onClick={() => stepFrame(-FRAME_STEP_SEC)}
-            disabled={!hasVideoSource}
-            title="Lùi 1 khung hình"
-          >
-            -1 Frame
-          </button>
-          <button
-            className="btn"
-            onClick={() => stepFrame(FRAME_STEP_SEC)}
-            disabled={!hasVideoSource}
-            title="Tiến 1 khung hình"
-          >
-            +1 Frame
-          </button>
-          <input
-            type="range"
-            className="timeline-range"
-            min={0}
-            max={videoDurationSec || 100}
-            step={0.05}
-            value={Math.min(videoCurrentSec, videoDurationSec || 100)}
-            disabled={!hasVideoSource}
-            onChange={(e) => seekVideo(Number(e.target.value))}
-          />
-          <span className="timeline-time">
-            {formatClock(videoCurrentSec)} / {formatClock(videoDurationSec)}
-          </span>
-        </div>
-
-        {/* Dải công cụ kẻ vạch tách riêng dưới khung hình */}
-        <div className="line-toolbar">
-          <span className="toolbar-label">Kẻ vạch</span>
-          <button
-            className={`btn ${drawEnabled ? 'active' : ''}`}
-            disabled={!hasActiveSource}
-            onClick={() => {
-              setDrawEnabled((v) => !v);
-              setPendingPt(null);
-            }}
-          >
-            {drawEnabled ? 'Đang bật' : 'Bật'}
-          </button>
-          <button
-            className={`btn tool-gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
-            disabled={!hasActiveSource}
-            onClick={() => {
-              setDrawEnabled(true);
-              setDrawKind('goalline');
-            }}
-          >
-            Goal Line
-          </button>
-          <button
-            className={`btn tool-red ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
-            disabled={!hasActiveSource}
-            onClick={() => {
-              setDrawEnabled(true);
-              setDrawKind('attack');
-            }}
-          >
-            Line Đỏ
-          </button>
-          <button
-            className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
-            disabled={!hasActiveSource}
-            onClick={() => {
-              setDrawEnabled(true);
-              setDrawKind('defense');
-            }}
-          >
-            Line Xanh
-          </button>
-          <button
-            className={`btn ${state.showGoalLineGuides ? 'active' : ''}`}
-            disabled={!hasActiveSource}
-            onClick={() =>
-              publishState((prev) => ({
-                ...prev,
-                showGoalLineGuides: !prev.showGoalLineGuides,
-              }))
-            }
-          >
-            Lưới
-          </button>
-          <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
-            Hoàn tác
-          </button>
-          <button
-            className="btn"
-            disabled={state.lines.length === 0}
-            onClick={() => {
-              setPendingPt(null);
-              publishState((prev) => ({ ...prev, lines: [] }));
-            }}
-          >
-            Xóa hết
-          </button>
-          <button
-            className="btn active"
-            disabled={!hasActiveSource}
-            onClick={freezeCurrentFrame}
-          >
-            Đóng băng
-          </button>
-        </div>
-      </div>
 
       <section className="deck-grid">
         <div className="card">
