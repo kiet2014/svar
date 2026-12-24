@@ -37,6 +37,7 @@ export interface CameraSource {
 export interface VarLogItem {
   id: string;
   timeLabel: string;
+  videoSec: number;
   status: VarStatus;
   camCode: string;
   note: string;
@@ -59,6 +60,8 @@ export interface BroadcastState {
   altCamId: string | null;
   replayMode: 'LIVE' | 'FROZEN';
   replayDataUrl: string | null;
+  videoSeekSec: number | null;
+  videoPlaying: boolean;
   zoom: number;
   pan: Point;
   showScoreboard: boolean;

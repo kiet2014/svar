@@ -22,6 +22,8 @@ const STATUS_OPTIONS: VarStatus[] = [
   'MISTAKEN IDENTITY',
 ];
 
+const FRAME_STEP_SEC = 1 / 30;
+
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
   const m = Math.floor(safe / 60);
@@ -70,20 +72,22 @@ function makeDefaultState(roomCode: string): BroadcastState {
     altCamId: null,
     replayMode: 'LIVE',
     replayDataUrl: null,
+    videoSeekSec: null,
+    videoPlaying: false,
     zoom: 1,
     pan: { x: 0, y: 0 },
     showScoreboard: true,
     showBanner: true,
     showSideStack: true,
-    showGoalLineGuides: true,
-    accentColor: '#00e5b0',
+    showGoalLineGuides: false,
+    accentColor: '#10b981',
     lines: [],
     logs: [],
   };
 }
 
 interface SyncMessage {
-  type: 'STATE' | 'CAM_META' | 'CAM_FRAME' | 'CAM_LEAVE';
+  type: 'STATE' | 'CAM_META' | 'CAM_FRAME' | 'CAM_LEAVE' | 'REQUEST_SYNC';
   roomCode: string;
   camId?: string;
   code?: string;
@@ -102,8 +106,13 @@ export default function App() {
   const [camLive, setCamLive] = useState(false);
   const [cameras, setCameras] = useState<CameraSource[]>([]);
 
+  const [hasVideoSource, setHasVideoSource] = useState(false);
+  const [videoCurrentSec, setVideoCurrentSec] = useState(0);
+  const [videoDurationSec, setVideoDurationSec] = useState(0);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+
   const [drawKind, setDrawKind] = useState<LineKind>('goalline');
-  const [drawEnabled, setDrawEnabled] = useState(true);
+  const [drawEnabled, setDrawEnabled] = useState(false);
   const [pendingPt, setPendingPt] = useState<{ x: number; y: number } | null>(null);
   const [clockInput, setClockInput] = useState('00:00');
   const [noteInput, setNoteInput] = useState('');
@@ -115,12 +124,12 @@ export default function App() {
   const localCamVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const frameTimerRef = useRef<number | null>(null);
+  const fileVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   const framesRef = useRef<Map<string, string>>(new Map());
   const [frameTick, setFrameTick] = useState(0);
 
   const mainVideoRef = useRef<HTMLVideoElement | null>(null);
-  const altVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const stateRef = useRef(state);
@@ -157,8 +166,24 @@ export default function App() {
       const msg = ev.data;
       if (!msg || msg.roomCode !== roomCode) return;
 
-      if (msg.type === 'STATE' && msg.state) {
+      if (msg.type === 'REQUEST_SYNC' && view === 'room') {
+        ch.postMessage({ type: 'STATE', roomCode, state: stateRef.current });
+      } else if (msg.type === 'STATE' && msg.state) {
         setState(msg.state);
+        if (typeof msg.state.videoSeekSec === 'number' && mainVideoRef.current) {
+          const target = msg.state.videoSeekSec;
+          if (Math.abs(mainVideoRef.current.currentTime - target) > 0.08) {
+            mainVideoRef.current.currentTime = target;
+          }
+          setVideoCurrentSec(target);
+        }
+        if (mainVideoRef.current) {
+          if (msg.state.videoPlaying && mainVideoRef.current.paused) {
+            mainVideoRef.current.play().catch(() => {});
+          } else if (!msg.state.videoPlaying && !mainVideoRef.current.paused) {
+            mainVideoRef.current.pause();
+          }
+        }
       } else if (msg.type === 'CAM_META' && msg.camId) {
         setCameras((prev) => {
           const rest = prev.filter((c) => c.id !== msg.camId);
@@ -175,7 +200,14 @@ export default function App() {
       } else if (msg.type === 'CAM_FRAME' && msg.camId && msg.frameDataUrl) {
         framesRef.current.set(msg.camId, msg.frameDataUrl);
         setCameras((prev) => {
-          if (prev.some((c) => c.id === msg.camId)) return prev;
+          const existing = prev.find((c) => c.id === msg.camId);
+          if (existing) {
+            return prev.map((c) =>
+              c.id === msg.camId
+                ? { ...c, code: msg.code || c.code, name: msg.name ?? c.name, updatedAt: Date.now() }
+                : c
+            );
+          }
           return [
             ...prev,
             { id: msg.camId!, code: msg.code || 'CAM', name: msg.name || '', updatedAt: Date.now() },
@@ -189,11 +221,15 @@ export default function App() {
       }
     };
 
+    if (view === 'broadcast') {
+      ch.postMessage({ type: 'REQUEST_SYNC', roomCode });
+    }
+
     return () => {
       ch.close();
       channelRef.current = null;
     };
-  }, [roomCode]);
+  }, [roomCode, view]);
 
   useEffect(() => {
     if (view !== 'room' || !state.clockRunning) return;
@@ -277,6 +313,12 @@ export default function App() {
     };
   }, []);
 
+  void frameTick;
+  const mainFrame = state.activeCamId ? framesRef.current.get(state.activeCamId) ?? null : null;
+  const altFrame = state.altCamId ? framesRef.current.get(state.altCamId) ?? null : null;
+  const hasActiveSource = Boolean(mainFrame || hasVideoSource || state.replayDataUrl);
+  const showOverlays = hasActiveSource || state.lines.length > 0;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -288,15 +330,17 @@ export default function App() {
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    if (!showOverlays) return;
+
     if (state.showGoalLineGuides) {
       ctx.save();
       ctx.setLineDash([7, 7]);
-      ctx.strokeStyle = 'rgba(255, 212, 59, 0.38)';
+      ctx.strokeStyle = 'rgba(234, 179, 8, 0.35)';
       ctx.lineWidth = 1.5;
       for (const ratio of [0.18, 0.82]) {
         ctx.beginPath();
-        ctx.moveTo(canvas.width * ratio, canvas.height * 0.25);
-        ctx.lineTo(canvas.width * ratio * 0.86 + canvas.width * 0.07 * ratio, canvas.height * 0.96);
+        ctx.moveTo(canvas.width * ratio, canvas.height * 0.22);
+        ctx.lineTo(canvas.width * ratio * 0.88 + canvas.width * 0.06 * ratio, canvas.height * 0.96);
         ctx.stroke();
       }
       ctx.restore();
@@ -310,29 +354,29 @@ export default function App() {
 
       const color =
         line.kind === 'goalline'
-          ? '#ffd43b'
+          ? '#eab308'
           : line.kind === 'attack'
-          ? '#ff3b5c'
-          : '#00e5b0';
+          ? '#ef4444'
+          : '#10b981';
 
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
-      ctx.lineWidth = line.kind === 'goalline' ? 4.5 : 3.5;
+      ctx.lineWidth = line.kind === 'goalline' ? 4 : 3;
       ctx.strokeStyle = color;
       ctx.stroke();
 
       if (line.kind === 'goalline') {
-        ctx.fillStyle = 'rgba(255, 212, 59, 0.92)';
-        ctx.font = '800 11px Inter, sans-serif';
+        ctx.fillStyle = 'rgba(234, 179, 8, 0.95)';
+        ctx.font = '700 11px Inter, sans-serif';
         ctx.fillText('GOAL LINE', (x1 + x2) / 2 + 6, (y1 + y2) / 2 - 6);
       }
 
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x1, y1, 5.5, 0, Math.PI * 2);
-      ctx.arc(x2, y2, 5.5, 0, Math.PI * 2);
+      ctx.arc(x1, y1, 5, 0, Math.PI * 2);
+      ctx.arc(x2, y2, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -341,14 +385,14 @@ export default function App() {
       ctx.save();
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(pendingPt.x * canvas.width, pendingPt.y * canvas.height, 6, 0, Math.PI * 2);
+      ctx.arc(pendingPt.x * canvas.width, pendingPt.y * canvas.height, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
-  }, [state.lines, state.showGoalLineGuides, pendingPt, state.zoom, state.pan, view]);
+  }, [state.lines, state.showGoalLineGuides, pendingPt, state.zoom, state.pan, view, showOverlays]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (view !== 'room' || !drawEnabled) return;
+    if (view !== 'room' || !drawEnabled || !hasActiveSource) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pt = {
       x: (e.clientX - rect.left) / rect.width,
@@ -383,19 +427,20 @@ export default function App() {
   };
 
   const freezeCurrentFrame = () => {
-    void frameTick;
     const frame = state.activeCamId ? framesRef.current.get(state.activeCamId) : null;
     if (frame) {
       publishState((prev) => ({
         ...prev,
         replayMode: 'FROZEN',
         replayDataUrl: frame,
+        videoPlaying: false,
         status: prev.status === 'IDLE' ? 'REVIEW' : prev.status,
       }));
       return;
     }
     const vid = mainVideoRef.current;
     if (!vid || !vid.videoWidth) return;
+    vid.pause();
     const off = document.createElement('canvas');
     off.width = vid.videoWidth;
     off.height = vid.videoHeight;
@@ -407,7 +452,56 @@ export default function App() {
       ...prev,
       replayMode: 'FROZEN',
       replayDataUrl: dataUrl,
+      videoPlaying: false,
+      videoSeekSec: vid.currentTime,
       status: prev.status === 'IDLE' ? 'REVIEW' : prev.status,
+    }));
+  };
+
+  const togglePlayVideo = () => {
+    const vid = mainVideoRef.current;
+    if (!vid) return;
+    if (state.replayMode === 'FROZEN') {
+      publishState((prev) => ({ ...prev, replayMode: 'LIVE', videoPlaying: true }));
+      vid.play().catch(() => {});
+      return;
+    }
+    if (vid.paused) {
+      vid.play().catch(() => {});
+      setVideoPlaying(true);
+      publishState((prev) => ({ ...prev, videoPlaying: true }));
+    } else {
+      vid.pause();
+      setVideoPlaying(false);
+      publishState((prev) => ({ ...prev, videoPlaying: false }));
+    }
+  };
+
+  const stepFrame = (deltaSec: number) => {
+    const vid = mainVideoRef.current;
+    if (!vid) return;
+    vid.pause();
+    const nextSec = Math.max(0, Math.min(vid.duration || Infinity, vid.currentTime + deltaSec));
+    vid.currentTime = nextSec;
+    setVideoCurrentSec(nextSec);
+    setVideoPlaying(false);
+    publishState((prev) => ({
+      ...prev,
+      replayMode: 'LIVE',
+      videoPlaying: false,
+      videoSeekSec: nextSec,
+    }));
+  };
+
+  const seekVideo = (sec: number) => {
+    const vid = mainVideoRef.current;
+    if (!vid) return;
+    vid.currentTime = sec;
+    setVideoCurrentSec(sec);
+    publishState((prev) => ({
+      ...prev,
+      replayMode: 'LIVE',
+      videoSeekSec: sec,
     }));
   };
 
@@ -415,11 +509,19 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
+    setHasVideoSource(true);
+    setVideoPlaying(true);
     if (mainVideoRef.current) {
       mainVideoRef.current.src = url;
       mainVideoRef.current.play().catch(() => {});
     }
-    publishState((prev) => ({ ...prev, activeCamId: null, replayMode: 'LIVE' }));
+    publishState((prev) => ({
+      ...prev,
+      activeCamId: null,
+      replayMode: 'LIVE',
+      videoPlaying: true,
+      videoSeekSec: 0,
+    }));
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -435,20 +537,37 @@ export default function App() {
 
   const addLog = () => {
     const activeCam = cameras.find((c) => c.id === state.activeCamId);
+    const sec = mainVideoRef.current ? mainVideoRef.current.currentTime : state.clockSec;
     publishState((prev) => ({
       ...prev,
       logs: [
         {
           id: `${Date.now()}`,
-          timeLabel: `${prev.halfLabel} ${formatClock(prev.clockSec)}`,
+          timeLabel: formatClock(sec),
+          videoSec: sec,
           status: prev.status,
-          camCode: activeCam?.code ?? 'LIVE',
-          note: noteInput.trim() || 'VAR',
+          camCode: activeCam?.code ?? 'VIDEO',
+          note: noteInput.trim() || prev.status,
         },
         ...prev.logs,
       ],
     }));
     setNoteInput('');
+  };
+
+  const jumpToLog = (sec: number) => {
+    publishState((prev) => ({
+      ...prev,
+      replayMode: 'LIVE',
+      videoPlaying: false,
+      videoSeekSec: sec,
+    }));
+    if (mainVideoRef.current) {
+      mainVideoRef.current.pause();
+      mainVideoRef.current.currentTime = sec;
+      setVideoCurrentSec(sec);
+      setVideoPlaying(false);
+    }
   };
 
   const copyOutputLink = async () => {
@@ -457,9 +576,6 @@ export default function App() {
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
-  void frameTick;
-  const mainFrame = state.activeCamId ? framesRef.current.get(state.activeCamId) ?? null : null;
-  const altFrame = state.altCamId ? framesRef.current.get(state.altCamId) ?? null : null;
   const activeCamObj = cameras.find((c) => c.id === state.activeCamId);
   const altCamObj = cameras.find((c) => c.id === state.altCamId);
 
@@ -513,48 +629,102 @@ export default function App() {
           ) : (
             <video
               ref={mainVideoRef}
-              autoPlay
               playsInline
               muted
-              controls
+              onLoadedMetadata={() => {
+                if (mainVideoRef.current) {
+                  setVideoDurationSec(mainVideoRef.current.duration || 0);
+                  setHasVideoSource(true);
+                }
+              }}
+              onTimeUpdate={() => {
+                if (mainVideoRef.current) {
+                  setVideoCurrentSec(mainVideoRef.current.currentTime);
+                }
+              }}
+              onPlay={() => setVideoPlaying(true)}
+              onPause={() => setVideoPlaying(false)}
               className="media-layer"
               style={{
+                display: hasVideoSource ? 'block' : 'none',
                 transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
               }}
             />
           )}
 
-          <canvas ref={canvasRef} className="line-canvas" onClick={handleCanvasClick} />
+          {!hasActiveSource && (
+            <div className="empty-state">
+              <div className="empty-state-icon">+</div>
+              <div className="empty-state-title">Chưa có nguồn video hoặc camera</div>
+              <div className="empty-state-sub">
+                Tải video trận đấu lên để tua từng khung hình và kẻ vạch VAR, hoặc mở Góc Cam.
+              </div>
+              {view === 'room' && (
+                <div className="row">
+                  <button
+                    className="btn active"
+                    onClick={() => fileVideoInputRef.current?.click()}
+                  >
+                    + Tải video trận đấu lên
+                  </button>
+                  <button className="btn" onClick={() => setView('cam')}>
+                    Kết nối Camera
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <canvas
+            ref={canvasRef}
+            className={`line-canvas ${drawEnabled && hasActiveSource ? 'drawing' : ''}`}
+            onClick={handleCanvasClick}
+          />
         </div>
 
         {state.showSideStack && (
           <div className="side-stack">
-            <div className="side-box">
-              {altFrame ? (
-                <img src={altFrame} alt="Alt Cam" className="media-layer" />
-              ) : (
-                <video ref={altVideoRef} autoPlay playsInline muted className="media-layer" />
-              )}
+            <div className="side-box side-cam-box">
+              <div className="side-cam-media">
+                {altFrame ? (
+                  <img src={altFrame} alt="Alt Cam" className="media-layer" />
+                ) : (
+                  <div className="empty-state" style={{ padding: 12 }}>
+                    <div className="empty-state-sub">Chưa gán góc phụ</div>
+                  </div>
+                )}
+              </div>
               <div className="side-footer">
-                {altCamObj ? [altCamObj.code, altCamObj.name].filter(Boolean).join(' • ') : 'CAM PHỤ'}
+                <span>
+                  {altCamObj
+                    ? [altCamObj.code, altCamObj.name].filter(Boolean).join(' • ')
+                    : 'CAM PHỤ'}
+                </span>
               </div>
             </div>
 
-            <div className="side-box">
-              <div style={{ padding: 10, overflowY: 'auto' }}>
-                <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6 }}>
-                  {state.brandText} • {activeCamObj?.code ?? 'MAIN'}
-                </div>
-                {state.logs.slice(0, 4).map((item) => (
-                  <div key={item.id} className="log-item" style={{ marginBottom: 5 }}>
-                    <strong>{item.timeLabel}</strong> [{item.status}] — {item.note}
-                  </div>
+            <div className="side-box side-log-box">
+              <div className="side-footer">
+                <span>Mốc VAR ({state.logs.length})</span>
+                <span>{activeCamObj?.code ?? 'VIDEO'}</span>
+              </div>
+              <div className="log-list">
+                {state.logs.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="log-item"
+                    onClick={() => jumpToLog(item.videoSec)}
+                    title="Bấm để tua tới mốc này"
+                  >
+                    <strong>{item.timeLabel}</strong> — {item.status}
+                    {item.note && item.note !== item.status ? ` (${item.note})` : ''}
+                  </button>
                 ))}
                 {state.logs.length === 0 && (
-                  <div className="empty-note">Chưa có log.</div>
+                  <div className="empty-note">Lưu mốc để tua nhanh tới giây cần soi.</div>
                 )}
               </div>
-              <div className="side-footer">{state.brandText}</div>
             </div>
           </div>
         )}
@@ -581,9 +751,9 @@ export default function App() {
     return (
       <>
         {renderBroadcastStage(true)}
-        <div style={{ position: 'fixed', top: 10, right: 10, zIndex: 50 }}>
-          <button className="btn" onClick={() => setView('room')}>
-            Phòng VAR
+        <div style={{ position: 'fixed', top: 12, right: 12, zIndex: 50 }}>
+          <button className="btn active" onClick={() => setView('room')}>
+            Về Phòng VAR
           </button>
         </div>
       </>
@@ -616,8 +786,8 @@ export default function App() {
             />
           </div>
           <div className="row">
-            <button className={`btn ${camLive ? 'danger' : 'active'}`} onClick={toggleCamLive}>
-              {camLive ? 'Dừng' : 'Bật Cam'}
+            <button className={`btn ${camLive ? 'active' : ''}`} onClick={toggleCamLive}>
+              {camLive ? 'Dừng phát' : 'Bật Cam'}
             </button>
             <button className="btn" onClick={() => setView('room')}>
               Về Phòng VAR
@@ -639,13 +809,13 @@ export default function App() {
             <img src={state.logoDataUrl} alt="Logo" className="brand-logo" />
           )}
           <span>{state.brandText}</span>
-          <span className="brand-badge">LOCAL SYNC</span>
+          <span className="brand-pill">{roomCode}</span>
         </div>
 
         <div className="room-bar">
           <input
             className="input"
-            style={{ width: 105 }}
+            style={{ width: 96 }}
             value={roomCode}
             onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
           />
@@ -658,79 +828,138 @@ export default function App() {
           <button className="btn" onClick={() => setView('cam')}>
             Mở Góc Cam
           </button>
-          <label className="btn" style={{ fontSize: 12 }}>
+          <button className="btn" onClick={() => fileVideoInputRef.current?.click()}>
             Mở Video File
-            <input type="file" accept="video/*" onChange={handleVideoFileUpload} style={{ display: 'none' }} />
-          </label>
+          </button>
+          <input
+            ref={fileVideoInputRef}
+            type="file"
+            accept="video/*"
+            onChange={handleVideoFileUpload}
+            style={{ display: 'none' }}
+          />
         </div>
       </header>
 
       {renderBroadcastStage(false)}
 
-      <div className="line-taskbar">
-        <span className="taskbar-label">Kẻ vạch</span>
-        <button
-          className={`btn ${drawEnabled ? 'active' : ''}`}
-          onClick={() => {
-            setDrawEnabled((v) => !v);
-            setPendingPt(null);
-          }}
-        >
-          {drawEnabled ? 'Bật' : 'Tắt'}
-        </button>
-        <button
-          className={`btn gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
-          onClick={() => {
-            setDrawEnabled(true);
-            setDrawKind('goalline');
-          }}
-        >
-          Goal Line
-        </button>
-        <button
-          className={`btn danger ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
-          onClick={() => {
-            setDrawEnabled(true);
-            setDrawKind('attack');
-          }}
-        >
-          Line Đỏ
-        </button>
-        <button
-          className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
-          onClick={() => {
-            setDrawEnabled(true);
-            setDrawKind('defense');
-          }}
-        >
-          Line Xanh
-        </button>
-        <button
-          className="btn"
-          onClick={() =>
-            publishState((prev) => ({
-              ...prev,
-              showGoalLineGuides: !prev.showGoalLineGuides,
-            }))
-          }
-        >
-          {state.showGoalLineGuides ? 'Ẩn lưới' : 'Hiện lưới'}
-        </button>
-        <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
-          Hoàn tác
-        </button>
-        <button
-          className="btn danger"
-          onClick={() => {
-            setPendingPt(null);
-            publishState((prev) => ({ ...prev, lines: [] }));
-          }}
-        >
-          Xóa hết
-        </button>
-        <button className="btn active" onClick={freezeCurrentFrame}>
-          Đóng băng
-        </button>
+      <div className="stage-wrap" style={{ paddingTop: 0 }}>
+        {/* Timeline riêng + tua từng khung hình */}
+        <div className="timeline-bar">
+          <button
+            className={`btn ${videoPlaying ? 'active' : ''}`}
+            onClick={togglePlayVideo}
+            disabled={!hasVideoSource && !mainFrame}
+          >
+            {videoPlaying ? 'Tạm dừng' : 'Phát'}
+          </button>
+          <button
+            className="btn"
+            onClick={() => stepFrame(-FRAME_STEP_SEC)}
+            disabled={!hasVideoSource}
+            title="Lùi 1 khung hình"
+          >
+            -1 Frame
+          </button>
+          <button
+            className="btn"
+            onClick={() => stepFrame(FRAME_STEP_SEC)}
+            disabled={!hasVideoSource}
+            title="Tiến 1 khung hình"
+          >
+            +1 Frame
+          </button>
+          <input
+            type="range"
+            className="timeline-range"
+            min={0}
+            max={videoDurationSec || 100}
+            step={0.05}
+            value={Math.min(videoCurrentSec, videoDurationSec || 100)}
+            disabled={!hasVideoSource}
+            onChange={(e) => seekVideo(Number(e.target.value))}
+          />
+          <span className="timeline-time">
+            {formatClock(videoCurrentSec)} / {formatClock(videoDurationSec)}
+          </span>
+        </div>
+
+        {/* Dải công cụ kẻ vạch tách riêng dưới khung hình */}
+        <div className="line-toolbar">
+          <span className="toolbar-label">Kẻ vạch</span>
+          <button
+            className={`btn ${drawEnabled ? 'active' : ''}`}
+            disabled={!hasActiveSource}
+            onClick={() => {
+              setDrawEnabled((v) => !v);
+              setPendingPt(null);
+            }}
+          >
+            {drawEnabled ? 'Đang bật' : 'Bật'}
+          </button>
+          <button
+            className={`btn tool-gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
+            disabled={!hasActiveSource}
+            onClick={() => {
+              setDrawEnabled(true);
+              setDrawKind('goalline');
+            }}
+          >
+            Goal Line
+          </button>
+          <button
+            className={`btn tool-red ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
+            disabled={!hasActiveSource}
+            onClick={() => {
+              setDrawEnabled(true);
+              setDrawKind('attack');
+            }}
+          >
+            Line Đỏ
+          </button>
+          <button
+            className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
+            disabled={!hasActiveSource}
+            onClick={() => {
+              setDrawEnabled(true);
+              setDrawKind('defense');
+            }}
+          >
+            Line Xanh
+          </button>
+          <button
+            className={`btn ${state.showGoalLineGuides ? 'active' : ''}`}
+            disabled={!hasActiveSource}
+            onClick={() =>
+              publishState((prev) => ({
+                ...prev,
+                showGoalLineGuides: !prev.showGoalLineGuides,
+              }))
+            }
+          >
+            Lưới
+          </button>
+          <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
+            Hoàn tác
+          </button>
+          <button
+            className="btn"
+            disabled={state.lines.length === 0}
+            onClick={() => {
+              setPendingPt(null);
+              publishState((prev) => ({ ...prev, lines: [] }));
+            }}
+          >
+            Xóa hết
+          </button>
+          <button
+            className="btn active"
+            disabled={!hasActiveSource}
+            onClick={freezeCurrentFrame}
+          >
+            Đóng băng
+          </button>
+        </div>
       </div>
 
       <section className="deck-grid">
@@ -752,27 +981,36 @@ export default function App() {
                 MAIN: {cam.code} {cam.name ? `• ${cam.name}` : ''}
               </button>
             ))}
+            {cameras.length === 0 && (
+              <div className="empty-note">Chưa có camera nào phát.</div>
+            )}
           </div>
-          <div className="row">
-            {cameras.map((cam) => (
-              <button
-                key={`alt-${cam.id}`}
-                className={`cam-chip ${state.altCamId === cam.id ? 'active' : ''}`}
-                onClick={() =>
-                  publishState((prev) => ({ ...prev, altCamId: cam.id }))
-                }
-              >
-                ALT: {cam.code}
-              </button>
-            ))}
-          </div>
+          {cameras.length > 0 && (
+            <div className="row">
+              {cameras.map((cam) => (
+                <button
+                  key={`alt-${cam.id}`}
+                  className={`cam-chip ${state.altCamId === cam.id ? 'active' : ''}`}
+                  onClick={() =>
+                    publishState((prev) => ({ ...prev, altCamId: cam.id }))
+                  }
+                >
+                  ALT: {cam.code}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="empty-note">Link cam: {camUrl}</div>
         </div>
 
         <div className="card">
           <h3>Soi pha & Zoom</h3>
           <div className="row">
-            <button className="btn active" onClick={freezeCurrentFrame}>
+            <button
+              className="btn active"
+              disabled={!hasActiveSource}
+              onClick={freezeCurrentFrame}
+            >
               Đóng băng
             </button>
             <button
@@ -783,7 +1021,9 @@ export default function App() {
             </button>
           </div>
           <div className="row">
-            <label style={{ fontSize: 12 }}>Zoom: {state.zoom.toFixed(1)}x</label>
+            <label style={{ fontSize: 12, color: 'var(--muted)' }}>
+              Zoom: {state.zoom.toFixed(1)}x
+            </label>
             <input
               type="range"
               min={1}
@@ -809,7 +1049,7 @@ export default function App() {
             />
             <input
               className="input"
-              style={{ width: 84 }}
+              style={{ width: 80 }}
               value={state.brandText}
               onChange={(e) => publishState((prev) => ({ ...prev, brandText: e.target.value }))}
               placeholder="Brand"
@@ -833,7 +1073,7 @@ export default function App() {
             </select>
             <input
               className="input"
-              style={{ width: 76 }}
+              style={{ width: 74 }}
               value={clockInput}
               onChange={(e) => setClockInput(e.target.value)}
             />
@@ -849,7 +1089,7 @@ export default function App() {
               Set giờ
             </button>
             <button
-              className={`btn ${state.clockRunning ? 'danger' : 'active'}`}
+              className={`btn ${state.clockRunning ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, clockRunning: !prev.clockRunning }))
               }
@@ -860,7 +1100,7 @@ export default function App() {
           <div className="row">
             <input
               className="input"
-              style={{ width: 78 }}
+              style={{ width: 76 }}
               value={state.homeTeam}
               onChange={(e) => publishState((prev) => ({ ...prev, homeTeam: e.target.value }))}
               placeholder="Đội 1"
@@ -885,7 +1125,7 @@ export default function App() {
             />
             <input
               className="input"
-              style={{ width: 78 }}
+              style={{ width: 76 }}
               value={state.awayTeam}
               onChange={(e) => publishState((prev) => ({ ...prev, awayTeam: e.target.value }))}
               placeholder="Đội 2"
@@ -908,7 +1148,7 @@ export default function App() {
             </label>
             {state.logoDataUrl && (
               <button
-                className="btn danger"
+                className="btn"
                 onClick={() => publishState((prev) => ({ ...prev, logoDataUrl: null }))}
               >
                 Xóa Logo
@@ -918,31 +1158,31 @@ export default function App() {
         </div>
 
         <div className="card">
-          <h3>Hiển thị & Log</h3>
+          <h3>Hiển thị & Mốc VAR</h3>
           <div className="row">
             <button
-              className="btn"
+              className={`btn ${state.showScoreboard ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showScoreboard: !prev.showScoreboard }))
               }
             >
-              {state.showScoreboard ? 'Ẩn Tỉ số' : 'Hiện Tỉ số'}
+              Tỉ số
             </button>
             <button
-              className="btn"
+              className={`btn ${state.showSideStack ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showSideStack: !prev.showSideStack }))
               }
             >
-              {state.showSideStack ? 'Ẩn Cột phụ' : 'Hiện Cột phụ'}
+              Cột phụ
             </button>
             <button
-              className="btn"
+              className={`btn ${state.showBanner ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showBanner: !prev.showBanner }))
               }
             >
-              {state.showBanner ? 'Ẩn Banner' : 'Hiện Banner'}
+              Banner
             </button>
           </div>
           <div className="row">
@@ -967,7 +1207,7 @@ export default function App() {
               placeholder="Ghi chú..."
             />
             <button className="btn active" onClick={addLog}>
-              Lưu
+              Lưu mốc
             </button>
           </div>
         </div>
