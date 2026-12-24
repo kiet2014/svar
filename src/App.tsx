@@ -3,6 +3,7 @@ import type {
   BroadcastState,
   CameraSource,
   LineKind,
+  RoomMode,
   VarLine,
   VarStatus,
   ViewMode,
@@ -99,6 +100,8 @@ interface SyncMessage {
 export default function App() {
   const [view, setView] = useState<ViewMode>(getInitialView);
   const [roomCode, setRoomCode] = useState<string>(getInitialRoom);
+  const [roomMode, setRoomMode] = useState<RoomMode>('LIVE');
+  const [manualStripOpen, setManualStripOpen] = useState(false);
 
   const [camId] = useState<string>(() => `cam-${Math.random().toString(36).slice(2, 8)}`);
   const [camCode, setCamCode] = useState('CAM 1');
@@ -255,6 +258,14 @@ export default function App() {
     });
   };
 
+  const switchRoomMode = (nextMode: RoomMode) => {
+    setRoomMode(nextMode);
+    if (nextMode === 'LIVE') {
+      setDrawEnabled(false);
+      setPendingPt(null);
+    }
+  };
+
   const stopCamStream = () => {
     if (frameTimerRef.current) {
       window.clearInterval(frameTimerRef.current);
@@ -318,6 +329,9 @@ export default function App() {
   const altFrame = state.altCamId ? framesRef.current.get(state.altCamId) ?? null : null;
   const hasActiveSource = Boolean(mainFrame || hasVideoSource || state.replayDataUrl);
   const showOverlays = hasActiveSource || state.lines.length > 0;
+  const canDrawOnCanvas = view === 'room' && roomMode === 'VAR' && drawEnabled && hasActiveSource;
+  const showVarStrip =
+    roomMode === 'VAR' || manualStripOpen || (view === 'room' && hasActiveSource);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -392,7 +406,7 @@ export default function App() {
   }, [state.lines, state.showGoalLineGuides, pendingPt, state.zoom, state.pan, view, showOverlays]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (view !== 'room' || !drawEnabled || !hasActiveSource) return;
+    if (!canDrawOnCanvas) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pt = {
       x: (e.clientX - rect.left) / rect.width,
@@ -511,6 +525,7 @@ export default function App() {
     const url = URL.createObjectURL(file);
     setHasVideoSource(true);
     setVideoPlaying(true);
+    setRoomMode('VAR');
     if (mainVideoRef.current) {
       mainVideoRef.current.src = url;
       mainVideoRef.current.play().catch(() => {});
@@ -535,19 +550,21 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const addLog = () => {
+  const addLog = (overrideStatus?: VarStatus) => {
     const activeCam = cameras.find((c) => c.id === state.activeCamId);
     const sec = mainVideoRef.current ? mainVideoRef.current.currentTime : state.clockSec;
+    const chosenStatus = overrideStatus ?? state.status;
     publishState((prev) => ({
       ...prev,
+      status: chosenStatus,
       logs: [
         {
           id: `${Date.now()}`,
           timeLabel: formatClock(sec),
           videoSec: sec,
-          status: prev.status,
+          status: chosenStatus,
           camCode: activeCam?.code ?? 'VIDEO',
-          note: noteInput.trim() || prev.status,
+          note: noteInput.trim() || chosenStatus,
         },
         ...prev.logs,
       ],
@@ -663,12 +680,17 @@ export default function App() {
                 {view === 'room' && (
                   <div className="row">
                     <button
+                      type="button"
                       className="btn active"
                       onClick={() => fileVideoInputRef.current?.click()}
                     >
                       + Tải video trận đấu lên
                     </button>
-                    <button className="btn" onClick={() => setView('cam')}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setView('cam')}
+                    >
                       Kết nối Camera
                     </button>
                   </div>
@@ -678,14 +700,15 @@ export default function App() {
 
             <canvas
               ref={canvasRef}
-              className={`line-canvas ${drawEnabled && hasActiveSource ? 'drawing' : ''}`}
+              className={`line-canvas ${canDrawOnCanvas ? 'drawing' : ''}`}
               onClick={handleCanvasClick}
             />
           </div>
 
-          {!isFullscreenOutput && (
+          {!isFullscreenOutput && showVarStrip && (
             <div className="var-strip" role="toolbar" aria-label="Điều khiển khung hình và kẻ vạch">
               <button
+                type="button"
                 className={`btn ${videoPlaying ? 'active' : ''}`}
                 onClick={togglePlayVideo}
                 disabled={!hasVideoSource && !mainFrame}
@@ -693,6 +716,7 @@ export default function App() {
                 {videoPlaying ? 'Tạm dừng' : 'Phát'}
               </button>
               <button
+                type="button"
                 className="btn"
                 onClick={() => stepFrame(-FRAME_STEP_SEC)}
                 disabled={!hasVideoSource}
@@ -701,6 +725,7 @@ export default function App() {
                 -1F
               </button>
               <button
+                type="button"
                 className="btn"
                 onClick={() => stepFrame(FRAME_STEP_SEC)}
                 disabled={!hasVideoSource}
@@ -722,87 +747,117 @@ export default function App() {
                 {formatClock(videoCurrentSec)}/{formatClock(videoDurationSec)}
               </span>
 
-              <span className="strip-divider" />
-              <span className="toolbar-label">Vạch</span>
+              {(roomMode === 'VAR' || manualStripOpen) && (
+                <>
+                  <span className="strip-divider" />
+                  <span className="toolbar-label">Vạch</span>
 
-              <button
-                className={`btn ${drawEnabled ? 'active' : ''}`}
-                disabled={!hasActiveSource}
-                onClick={() => {
-                  setDrawEnabled((v) => !v);
-                  setPendingPt(null);
-                }}
-              >
-                {drawEnabled ? 'Bật' : 'Tắt'}
-              </button>
-              <button
-                className={`btn tool-gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
-                disabled={!hasActiveSource}
-                onClick={() => {
-                  setDrawEnabled(true);
-                  setDrawKind('goalline');
-                }}
-              >
-                Goal Line
-              </button>
-              <button
-                className={`btn tool-red ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
-                disabled={!hasActiveSource}
-                onClick={() => {
-                  setDrawEnabled(true);
-                  setDrawKind('attack');
-                }}
-              >
-                Line Đỏ
-              </button>
-              <button
-                className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
-                disabled={!hasActiveSource}
-                onClick={() => {
-                  setDrawEnabled(true);
-                  setDrawKind('defense');
-                }}
-              >
-                Line Xanh
-              </button>
-              <button
-                className={`btn ${state.showGoalLineGuides ? 'active' : ''}`}
-                disabled={!hasActiveSource}
-                onClick={() =>
-                  publishState((prev) => ({
-                    ...prev,
-                    showGoalLineGuides: !prev.showGoalLineGuides,
-                  }))
-                }
-              >
-                Lưới
-              </button>
-              <button className="btn" onClick={undoLastLine} disabled={state.lines.length === 0}>
-                Hoàn tác
-              </button>
-              <button
-                className="btn"
-                disabled={state.lines.length === 0}
-                onClick={() => {
-                  setPendingPt(null);
-                  publishState((prev) => ({ ...prev, lines: [] }));
-                }}
-              >
-                Xóa
-              </button>
-              <button
-                className="btn active"
-                disabled={!hasActiveSource}
-                onClick={freezeCurrentFrame}
-              >
-                Đóng băng
-              </button>
+                  <button
+                    type="button"
+                    className={`btn ${drawEnabled ? 'active' : ''}`}
+                    disabled={!hasActiveSource}
+                    onClick={() => {
+                      setRoomMode('VAR');
+                      setDrawEnabled((v) => !v);
+                      setPendingPt(null);
+                    }}
+                  >
+                    {drawEnabled ? 'Bật' : 'Tắt'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn tool-gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
+                    disabled={!hasActiveSource}
+                    onClick={() => {
+                      setRoomMode('VAR');
+                      setDrawEnabled(true);
+                      setDrawKind('goalline');
+                    }}
+                  >
+                    Goal Line
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn tool-red ${drawEnabled && drawKind === 'attack' ? 'active' : ''}`}
+                    disabled={!hasActiveSource}
+                    onClick={() => {
+                      setRoomMode('VAR');
+                      setDrawEnabled(true);
+                      setDrawKind('attack');
+                    }}
+                  >
+                    Line Đỏ
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${drawEnabled && drawKind === 'defense' ? 'active' : ''}`}
+                    disabled={!hasActiveSource}
+                    onClick={() => {
+                      setRoomMode('VAR');
+                      setDrawEnabled(true);
+                      setDrawKind('defense');
+                    }}
+                  >
+                    Line Xanh
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${state.showGoalLineGuides ? 'active' : ''}`}
+                    disabled={!hasActiveSource}
+                    onClick={() =>
+                      publishState((prev) => ({
+                        ...prev,
+                        showGoalLineGuides: !prev.showGoalLineGuides,
+                      }))
+                    }
+                  >
+                    Lưới
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={undoLastLine}
+                    disabled={state.lines.length === 0}
+                  >
+                    Hoàn tác
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={state.lines.length === 0}
+                    onClick={() => {
+                      setPendingPt(null);
+                      publishState((prev) => ({ ...prev, lines: [] }));
+                    }}
+                  >
+                    Xóa hết
+                  </button>
+                  <button
+                    type="button"
+                    className="btn active"
+                    disabled={!hasActiveSource}
+                    onClick={freezeCurrentFrame}
+                  >
+                    Đóng băng
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
 
         {state.showSideStack && (
           <div className="side-stack">
+            {roomMode === 'LIVE' && (
+              <button
+                type="button"
+                className="btn active btn-quick-var"
+                onClick={() => addLog('REVIEW')}
+              >
+                Lưu mốc VAR
+              </button>
+            )}
+
             <div className="side-box side-cam-box">
               <div className="side-cam-media">
                 {altFrame ? (
@@ -871,7 +926,7 @@ export default function App() {
       <>
         {renderBroadcastStage(true)}
         <div style={{ position: 'fixed', top: 12, right: 12, zIndex: 50 }}>
-          <button className="btn active" onClick={() => setView('room')}>
+          <button type="button" className="btn active" onClick={() => setView('room')}>
             Về Phòng VAR
           </button>
         </div>
@@ -905,10 +960,10 @@ export default function App() {
             />
           </div>
           <div className="row">
-            <button className={`btn ${camLive ? 'active' : ''}`} onClick={toggleCamLive}>
+            <button type="button" className={`btn ${camLive ? 'active' : ''}`} onClick={toggleCamLive}>
               {camLive ? 'Dừng phát' : 'Bật Cam'}
             </button>
-            <button className="btn" onClick={() => setView('room')}>
+            <button type="button" className="btn" onClick={() => setView('room')}>
               Về Phòng VAR
             </button>
           </div>
@@ -929,6 +984,26 @@ export default function App() {
           )}
           <span>{state.brandText}</span>
           <span className="brand-pill">{roomCode}</span>
+          <div className="mode-switch" role="tablist" aria-label="Chế độ phòng">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roomMode === 'LIVE'}
+              className={`btn ${roomMode === 'LIVE' ? 'active' : ''}`}
+              onClick={() => switchRoomMode('LIVE')}
+            >
+              LIVE
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roomMode === 'VAR'}
+              className={`btn ${roomMode === 'VAR' ? 'active' : ''}`}
+              onClick={() => switchRoomMode('VAR')}
+            >
+              VAR
+            </button>
+          </div>
         </div>
 
         <div className="room-bar">
@@ -938,19 +1013,28 @@ export default function App() {
             value={roomCode}
             onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
           />
-          <button className="btn" onClick={copyOutputLink}>
+          <button type="button" className="btn" onClick={copyOutputLink}>
             {copiedLink ? 'Đã copy' : 'Copy Link Output'}
           </button>
-          <button className="btn active" onClick={() => setView('broadcast')}>
+          <button type="button" className="btn active" onClick={() => setView('broadcast')}>
             Màn Trình Chiếu
           </button>
           <button
+            type="button"
+            className={`btn ${manualStripOpen ? 'active' : ''}`}
+            onClick={() => setManualStripOpen((v) => !v)}
+          >
+            {manualStripOpen ? 'Ẩn Công Cụ' : 'Bật Công Cụ'}
+          </button>
+          <button
+            type="button"
             className={`btn ${!hasActiveSource ? 'muted-source' : ''}`}
             onClick={() => setView('cam')}
           >
             Mở Góc Cam
           </button>
           <button
+            type="button"
             className={`btn ${!hasActiveSource ? 'muted-source' : ''}`}
             onClick={() => fileVideoInputRef.current?.click()}
           >
@@ -975,6 +1059,7 @@ export default function App() {
             {cameras.map((cam) => (
               <button
                 key={cam.id}
+                type="button"
                 className={`cam-chip ${state.activeCamId === cam.id ? 'active' : ''}`}
                 onClick={() =>
                   publishState((prev) => ({
@@ -996,6 +1081,7 @@ export default function App() {
               {cameras.map((cam) => (
                 <button
                   key={`alt-${cam.id}`}
+                  type="button"
                   className={`cam-chip ${state.altCamId === cam.id ? 'active' : ''}`}
                   onClick={() =>
                     publishState((prev) => ({ ...prev, altCamId: cam.id }))
@@ -1013,6 +1099,7 @@ export default function App() {
           <h3>Soi pha & Zoom</h3>
           <div className="row">
             <button
+              type="button"
               className="btn active"
               disabled={!hasActiveSource}
               onClick={freezeCurrentFrame}
@@ -1020,6 +1107,7 @@ export default function App() {
               Đóng băng
             </button>
             <button
+              type="button"
               className="btn"
               onClick={() => publishState((prev) => ({ ...prev, replayMode: 'LIVE' }))}
             >
@@ -1084,6 +1172,7 @@ export default function App() {
               onChange={(e) => setClockInput(e.target.value)}
             />
             <button
+              type="button"
               className="btn"
               onClick={() =>
                 publishState((prev) => ({
@@ -1095,6 +1184,7 @@ export default function App() {
               Set giờ
             </button>
             <button
+              type="button"
               className={`btn ${state.clockRunning ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, clockRunning: !prev.clockRunning }))
@@ -1154,6 +1244,7 @@ export default function App() {
             </label>
             {state.logoDataUrl && (
               <button
+                type="button"
                 className="btn"
                 onClick={() => publishState((prev) => ({ ...prev, logoDataUrl: null }))}
               >
@@ -1167,6 +1258,7 @@ export default function App() {
           <h3>Hiển thị & Mốc VAR</h3>
           <div className="row">
             <button
+              type="button"
               className={`btn ${state.showScoreboard ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showScoreboard: !prev.showScoreboard }))
@@ -1175,6 +1267,7 @@ export default function App() {
               Tỉ số
             </button>
             <button
+              type="button"
               className={`btn ${state.showSideStack ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showSideStack: !prev.showSideStack }))
@@ -1183,6 +1276,7 @@ export default function App() {
               Cột phụ
             </button>
             <button
+              type="button"
               className={`btn ${state.showBanner ? 'active' : ''}`}
               onClick={() =>
                 publishState((prev) => ({ ...prev, showBanner: !prev.showBanner }))
@@ -1212,7 +1306,7 @@ export default function App() {
               onChange={(e) => setNoteInput(e.target.value)}
               placeholder="Ghi chú..."
             />
-            <button className="btn active" onClick={addLog}>
+            <button type="button" className="btn active" onClick={() => addLog()}>
               Lưu mốc
             </button>
           </div>

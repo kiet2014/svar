@@ -1,5 +1,7 @@
 export type ViewMode = 'room' | 'broadcast' | 'cam';
 
+export type RoomMode = 'LIVE' | 'VAR';
+
 export type VarStatus =
   | 'IDLE'
   | 'CHECKING'
