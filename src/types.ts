@@ -28,7 +28,7 @@ export interface VarLine {
 }
 
 export interface CameraSource {
-  peerId: string;
+  id: string;
   code: string;
   name: string;
   updatedAt: number;
@@ -55,8 +55,8 @@ export interface BroadcastState {
   homeScore: number;
   awayScore: number;
   status: VarStatus;
-  activeCamPeerId: string | null;
-  altCamPeerId: string | null;
+  activeCamId: string | null;
+  altCamId: string | null;
   replayMode: 'LIVE' | 'FROZEN';
   replayDataUrl: string | null;
   zoom: number;

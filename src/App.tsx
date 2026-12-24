@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { joinRoom } from 'trystero';
 import type {
   BroadcastState,
   CameraSource,
@@ -22,8 +21,6 @@ const STATUS_OPTIONS: VarStatus[] = [
   'GOAL LINE CHECK',
   'MISTAKEN IDENTITY',
 ];
-
-type RoomHandle = ReturnType<typeof joinRoom>;
 
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -52,25 +49,25 @@ function getInitialRoom(): string {
   const params = new URLSearchParams(window.location.search);
   const r = params.get('room');
   if (r && r.trim()) return r.trim().toUpperCase();
-  return 'SVAR-01';
+  return 'ROOM-1';
 }
 
 function makeDefaultState(roomCode: string): BroadcastState {
   return {
     roomCode,
-    matchTitle: 'GIẢI PHỦI ĐƯỜNG PHỐ',
-    clockSec: 70 * 60 + 13,
+    matchTitle: '',
+    clockSec: 0,
     clockRunning: false,
-    halfLabel: 'H2',
+    halfLabel: 'H1',
     logoDataUrl: null,
     brandText: 'SVAR',
-    homeTeam: 'HOME',
-    awayTeam: 'AWAY',
-    homeScore: 1,
-    awayScore: 1,
+    homeTeam: '',
+    awayTeam: '',
+    homeScore: 0,
+    awayScore: 0,
     status: 'IDLE',
-    activeCamPeerId: null,
-    altCamPeerId: null,
+    activeCamId: null,
+    altCamId: null,
     replayMode: 'LIVE',
     replayDataUrl: null,
     zoom: 1,
@@ -85,45 +82,49 @@ function makeDefaultState(roomCode: string): BroadcastState {
   };
 }
 
+interface SyncMessage {
+  type: 'STATE' | 'CAM_META' | 'CAM_FRAME' | 'CAM_LEAVE';
+  roomCode: string;
+  camId?: string;
+  code?: string;
+  name?: string;
+  frameDataUrl?: string;
+  state?: BroadcastState;
+}
+
 export default function App() {
   const [view, setView] = useState<ViewMode>(getInitialView);
   const [roomCode, setRoomCode] = useState<string>(getInitialRoom);
-  const [connected, setConnected] = useState(false);
 
-  const [camCode, setCamCode] = useState('CAM-1');
-  const [camName, setCamName] = useState('Góc cột dọc trái');
+  const [camId] = useState<string>(() => `cam-${Math.random().toString(36).slice(2, 8)}`);
+  const [camCode, setCamCode] = useState('CAM 1');
+  const [camName, setCamName] = useState('');
   const [camLive, setCamLive] = useState(false);
   const [cameras, setCameras] = useState<CameraSource[]>([]);
 
   const [drawKind, setDrawKind] = useState<LineKind>('goalline');
   const [drawEnabled, setDrawEnabled] = useState(true);
   const [pendingPt, setPendingPt] = useState<{ x: number; y: number } | null>(null);
-  const [clockInput, setClockInput] = useState('70:13');
+  const [clockInput, setClockInput] = useState('00:00');
   const [noteInput, setNoteInput] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
 
   const [state, setState] = useState<BroadcastState>(() => makeDefaultState(getInitialRoom()));
 
+  const channelRef = useRef<BroadcastChannel | null>(null);
   const localCamVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
-  const [streamTick, setStreamTick] = useState(0);
+  const frameTimerRef = useRef<number | null>(null);
+
+  const framesRef = useRef<Map<string, string>>(new Map());
+  const [frameTick, setFrameTick] = useState(0);
 
   const mainVideoRef = useRef<HTMLVideoElement | null>(null);
   const altVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const roomRef = useRef<RoomHandle | null>(null);
-  const sendStateRef = useRef<((data: BroadcastState, targetPeers?: string | string[]) => void) | null>(null);
-  const sendCamMetaRef = useRef<
-    ((data: { code: string; name: string }, targetPeers?: string | string[]) => void) | null
-  >(null);
-
   const stateRef = useRef(state);
   stateRef.current = state;
-
-  const camMetaRef = useRef({ code: camCode, name: camName, live: camLive });
-  camMetaRef.current = { code: camCode, name: camName, live: camLive };
 
   const outputUrl = useMemo(() => {
     const u = new URL(window.location.href);
@@ -149,103 +150,90 @@ export default function App() {
   }, [roomCode, view]);
 
   useEffect(() => {
+    const ch = new BroadcastChannel(`svar-sync-${roomCode}`);
+    channelRef.current = ch;
+
+    ch.onmessage = (ev: MessageEvent<SyncMessage>) => {
+      const msg = ev.data;
+      if (!msg || msg.roomCode !== roomCode) return;
+
+      if (msg.type === 'STATE' && msg.state) {
+        setState(msg.state);
+      } else if (msg.type === 'CAM_META' && msg.camId) {
+        setCameras((prev) => {
+          const rest = prev.filter((c) => c.id !== msg.camId);
+          return [
+            ...rest,
+            {
+              id: msg.camId!,
+              code: msg.code || 'CAM',
+              name: msg.name || '',
+              updatedAt: Date.now(),
+            },
+          ];
+        });
+      } else if (msg.type === 'CAM_FRAME' && msg.camId && msg.frameDataUrl) {
+        framesRef.current.set(msg.camId, msg.frameDataUrl);
+        setCameras((prev) => {
+          if (prev.some((c) => c.id === msg.camId)) return prev;
+          return [
+            ...prev,
+            { id: msg.camId!, code: msg.code || 'CAM', name: msg.name || '', updatedAt: Date.now() },
+          ];
+        });
+        setFrameTick((t) => t + 1);
+      } else if (msg.type === 'CAM_LEAVE' && msg.camId) {
+        framesRef.current.delete(msg.camId);
+        setCameras((prev) => prev.filter((c) => c.id !== msg.camId));
+        setFrameTick((t) => t + 1);
+      }
+    };
+
+    return () => {
+      ch.close();
+      channelRef.current = null;
+    };
+  }, [roomCode]);
+
+  useEffect(() => {
     if (view !== 'room' || !state.clockRunning) return;
     const id = window.setInterval(() => {
       setState((prev) => {
         const next = { ...prev, clockSec: prev.clockSec + 1 };
-        sendStateRef.current?.(next);
+        channelRef.current?.postMessage({ type: 'STATE', roomCode, state: next });
         return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [view, state.clockRunning]);
+  }, [view, state.clockRunning, roomCode]);
 
   useEffect(() => {
     setClockInput(formatClock(state.clockSec));
   }, [state.clockSec]);
 
-  useEffect(() => {
-    const room = joinRoom({ appId: 'svar-street-var-v4' }, roomCode);
-    roomRef.current = room;
-    setConnected(true);
-
-    const stateAction = room.makeAction<BroadcastState>('varState');
-    const camMetaAction = room.makeAction<{ code: string; name: string }>('camMeta');
-    sendStateRef.current = stateAction.send;
-    sendCamMetaRef.current = camMetaAction.send;
-
-    stateAction.onMessage((incoming) => {
-      setState(incoming);
-    });
-
-    camMetaAction.onMessage((meta, peerId) => {
-      setCameras((prev) => {
-        const next = prev.filter((c) => c.peerId !== peerId);
-        next.push({
-          peerId,
-          code: meta.code || 'CAM',
-          name: meta.name || 'Góc quay',
-          updatedAt: Date.now(),
-        });
-        return next;
-      });
-    });
-
-    room.onUserJoin((peerId) => {
-      if (view === 'room') {
-        stateAction.send(stateRef.current, peerId);
-      }
-      if (camMetaRef.current.live) {
-        camMetaAction.send(
-          { code: camMetaRef.current.code, name: camMetaRef.current.name },
-          peerId
-        );
-        if (localStreamRef.current) {
-          room.addStream(localStreamRef.current, peerId);
-        }
-      }
-    });
-
-    room.onUserLeave((peerId) => {
-      remoteStreamsRef.current.delete(peerId);
-      setCameras((prev) => prev.filter((c) => c.peerId !== peerId));
-      setStreamTick((t) => t + 1);
-    });
-
-    room.onStream((stream, peerId) => {
-      remoteStreamsRef.current.set(peerId, stream);
-      setCameras((prev) => {
-        if (prev.some((c) => c.peerId === peerId)) return prev;
-        return [
-          ...prev,
-          { peerId, code: 'CAM', name: `Thiết bị ${peerId.slice(0, 4)}`, updatedAt: Date.now() },
-        ];
-      });
-      setStreamTick((t) => t + 1);
-    });
-
-    return () => {
-      remoteStreamsRef.current.clear();
-      room.leave();
-      roomRef.current = null;
-      setConnected(false);
-    };
-  }, [roomCode, view]);
-
   const publishState = (updater: (prev: BroadcastState) => BroadcastState) => {
     setState((prev) => {
       const next = updater(prev);
-      sendStateRef.current?.(next);
+      channelRef.current?.postMessage({ type: 'STATE', roomCode, state: next });
       return next;
     });
   };
 
+  const stopCamStream = () => {
+    if (frameTimerRef.current) {
+      window.clearInterval(frameTimerRef.current);
+      frameTimerRef.current = null;
+    }
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
+    if (localCamVideoRef.current) localCamVideoRef.current.srcObject = null;
+    channelRef.current?.postMessage({ type: 'CAM_LEAVE', roomCode, camId });
+    setCamLive(false);
+  };
+
   const toggleCamLive = async () => {
     if (camLive) {
-      localStreamRef.current?.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-      if (localCamVideoRef.current) localCamVideoRef.current.srcObject = null;
-      setCamLive(false);
+      stopCamStream();
       return;
     }
 
@@ -258,30 +246,36 @@ export default function App() {
       localCamVideoRef.current.srcObject = stream;
     }
     setCamLive(true);
-    sendCamMetaRef.current?.({ code: camCode, name: camName });
-    roomRef.current?.addStream(stream);
+
+    const grabCanvas = document.createElement('canvas');
+    frameTimerRef.current = window.setInterval(() => {
+      const vid = localCamVideoRef.current;
+      if (!vid || !vid.videoWidth) return;
+      grabCanvas.width = 640;
+      grabCanvas.height = 360;
+      const ctx = grabCanvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(vid, 0, 0, grabCanvas.width, grabCanvas.height);
+      const frameDataUrl = grabCanvas.toDataURL('image/jpeg', 0.65);
+      framesRef.current.set(camId, frameDataUrl);
+      setFrameTick((t) => t + 1);
+      channelRef.current?.postMessage({
+        type: 'CAM_FRAME',
+        roomCode,
+        camId,
+        code: camCode || 'CAM',
+        name: camName,
+        frameDataUrl,
+      });
+    }, 140);
   };
 
   useEffect(() => {
-    void streamTick;
-    if (state.replayMode !== 'LIVE') return;
-
-    const mainStream = state.activeCamPeerId
-      ? remoteStreamsRef.current.get(state.activeCamPeerId) ?? null
-      : null;
-    if (mainVideoRef.current && mainVideoRef.current.srcObject !== mainStream) {
-      mainVideoRef.current.srcObject = mainStream;
-      mainVideoRef.current.play().catch(() => {});
-    }
-
-    const altStream = state.altCamPeerId
-      ? remoteStreamsRef.current.get(state.altCamPeerId) ?? null
-      : null;
-    if (altVideoRef.current && altVideoRef.current.srcObject !== altStream) {
-      altVideoRef.current.srcObject = altStream;
-      altVideoRef.current.play().catch(() => {});
-    }
-  }, [state.activeCamPeerId, state.altCamPeerId, state.replayMode, view, streamTick]);
+    return () => {
+      if (frameTimerRef.current) window.clearInterval(frameTimerRef.current);
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -389,6 +383,17 @@ export default function App() {
   };
 
   const freezeCurrentFrame = () => {
+    void frameTick;
+    const frame = state.activeCamId ? framesRef.current.get(state.activeCamId) : null;
+    if (frame) {
+      publishState((prev) => ({
+        ...prev,
+        replayMode: 'FROZEN',
+        replayDataUrl: frame,
+        status: prev.status === 'IDLE' ? 'REVIEW' : prev.status,
+      }));
+      return;
+    }
     const vid = mainVideoRef.current;
     if (!vid || !vid.videoWidth) return;
     const off = document.createElement('canvas');
@@ -406,6 +411,17 @@ export default function App() {
     }));
   };
 
+  const handleVideoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    if (mainVideoRef.current) {
+      mainVideoRef.current.src = url;
+      mainVideoRef.current.play().catch(() => {});
+    }
+    publishState((prev) => ({ ...prev, activeCamId: null, replayMode: 'LIVE' }));
+  };
+
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -418,7 +434,7 @@ export default function App() {
   };
 
   const addLog = () => {
-    const activeCam = cameras.find((c) => c.peerId === state.activeCamPeerId);
+    const activeCam = cameras.find((c) => c.id === state.activeCamId);
     publishState((prev) => ({
       ...prev,
       logs: [
@@ -427,7 +443,7 @@ export default function App() {
           timeLabel: `${prev.halfLabel} ${formatClock(prev.clockSec)}`,
           status: prev.status,
           camCode: activeCam?.code ?? 'LIVE',
-          note: noteInput.trim() || 'Kiểm tra tình huống VAR',
+          note: noteInput.trim() || 'VAR',
         },
         ...prev.logs,
       ],
@@ -441,8 +457,11 @@ export default function App() {
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
-  const activeCamObj = cameras.find((c) => c.peerId === state.activeCamPeerId);
-  const altCamObj = cameras.find((c) => c.peerId === state.altCamPeerId);
+  void frameTick;
+  const mainFrame = state.activeCamId ? framesRef.current.get(state.activeCamId) ?? null : null;
+  const altFrame = state.altCamId ? framesRef.current.get(state.altCamId) ?? null : null;
+  const activeCamObj = cameras.find((c) => c.id === state.activeCamId);
+  const altCamObj = cameras.find((c) => c.id === state.altCamId);
 
   const renderBroadcastStage = (isFullscreenOutput: boolean) => (
     <div
@@ -459,11 +478,15 @@ export default function App() {
               <span>
                 {state.halfLabel} {formatClock(state.clockSec)}
               </span>
-              <span>{state.homeTeam}</span>
-              <span className="score-pill">{state.homeScore}</span>
-              <span>-</span>
-              <span className="score-pill">{state.awayScore}</span>
-              <span>{state.awayTeam}</span>
+              {(state.homeTeam || state.awayTeam) && (
+                <>
+                  <span>{state.homeTeam || 'A'}</span>
+                  <span className="score-pill">{state.homeScore}</span>
+                  <span>-</span>
+                  <span className="score-pill">{state.awayScore}</span>
+                  <span>{state.awayTeam || 'B'}</span>
+                </>
+              )}
             </div>
           )}
 
@@ -478,12 +501,22 @@ export default function App() {
                 transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
               }}
             />
+          ) : mainFrame ? (
+            <img
+              src={mainFrame}
+              alt="Main Cam"
+              className="media-layer"
+              style={{
+                transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
+              }}
+            />
           ) : (
             <video
               ref={mainVideoRef}
               autoPlay
               playsInline
               muted
+              controls
               className="media-layer"
               style={{
                 transform: `scale(${state.zoom}) translate(${state.pan.x}%, ${state.pan.y}%)`,
@@ -497,16 +530,20 @@ export default function App() {
         {state.showSideStack && (
           <div className="side-stack">
             <div className="side-box">
-              <video ref={altVideoRef} autoPlay playsInline muted className="media-layer" />
+              {altFrame ? (
+                <img src={altFrame} alt="Alt Cam" className="media-layer" />
+              ) : (
+                <video ref={altVideoRef} autoPlay playsInline muted className="media-layer" />
+              )}
               <div className="side-footer">
-                {altCamObj ? `${altCamObj.code} • ${altCamObj.name}` : 'GÓC PHỤ (CHƯA GÁN)'}
+                {altCamObj ? [altCamObj.code, altCamObj.name].filter(Boolean).join(' • ') : 'CAM PHỤ'}
               </div>
             </div>
 
             <div className="side-box">
               <div style={{ padding: 10, overflowY: 'auto' }}>
                 <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6 }}>
-                  {state.brandText} ROOM • {activeCamObj?.code ?? 'MAIN'}
+                  {state.brandText} • {activeCamObj?.code ?? 'MAIN'}
                 </div>
                 {state.logs.slice(0, 4).map((item) => (
                   <div key={item.id} className="log-item" style={{ marginBottom: 5 }}>
@@ -514,10 +551,10 @@ export default function App() {
                   </div>
                 ))}
                 {state.logs.length === 0 && (
-                  <div className="empty-note">Chưa có log quyết định nào.</div>
+                  <div className="empty-note">Chưa có log.</div>
                 )}
               </div>
-              <div className="side-footer">{state.brandText} ROOM</div>
+              <div className="side-footer">{state.brandText}</div>
             </div>
           </div>
         )}
@@ -546,7 +583,7 @@ export default function App() {
         {renderBroadcastStage(true)}
         <div style={{ position: 'fixed', top: 10, right: 10, zIndex: 50 }}>
           <button className="btn" onClick={() => setView('room')}>
-            Đổi sang Phòng VAR
+            Phòng VAR
           </button>
         </div>
       </>
@@ -557,7 +594,7 @@ export default function App() {
     return (
       <div className="cam-shell">
         <div className="card">
-          <h3>Đăng ký & Phát góc Live — Phòng {roomCode}</h3>
+          <h3>Góc Cam — {roomCode}</h3>
           <div className="row">
             <input
               className="input"
@@ -569,18 +606,18 @@ export default function App() {
               className="input"
               value={camCode}
               onChange={(e) => setCamCode(e.target.value)}
-              placeholder="Mã góc (CAM-1)"
+              placeholder="CAM 1"
             />
             <input
               className="input"
               value={camName}
               onChange={(e) => setCamName(e.target.value)}
-              placeholder="Tên góc nhìn"
+              placeholder="Tên góc (tùy chọn)"
             />
           </div>
           <div className="row">
             <button className={`btn ${camLive ? 'danger' : 'active'}`} onClick={toggleCamLive}>
-              {camLive ? 'Dừng phát Live' : 'Bật Camera & Phát Live'}
+              {camLive ? 'Dừng' : 'Bật Cam'}
             </button>
             <button className="btn" onClick={() => setView('room')}>
               Về Phòng VAR
@@ -602,7 +639,7 @@ export default function App() {
             <img src={state.logoDataUrl} alt="Logo" className="brand-logo" />
           )}
           <span>{state.brandText}</span>
-          <span className="brand-badge">{connected ? 'P2P READY' : 'CONNECTING'}</span>
+          <span className="brand-badge">LOCAL SYNC</span>
         </div>
 
         <div className="room-bar">
@@ -613,14 +650,18 @@ export default function App() {
             onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
           />
           <button className="btn" onClick={copyOutputLink}>
-            {copiedLink ? 'Đã copy Link Trình Chiếu' : 'Copy Link Trình Chiếu'}
+            {copiedLink ? 'Đã copy' : 'Copy Link Output'}
           </button>
           <button className="btn active" onClick={() => setView('broadcast')}>
-            Chuyển sang Màn Trình Chiếu
+            Màn Trình Chiếu
           </button>
           <button className="btn" onClick={() => setView('cam')}>
-            Đăng ký Góc Live
+            Mở Góc Cam
           </button>
+          <label className="btn" style={{ fontSize: 12 }}>
+            Mở Video File
+            <input type="file" accept="video/*" onChange={handleVideoFileUpload} style={{ display: 'none' }} />
+          </label>
         </div>
       </header>
 
@@ -635,7 +676,7 @@ export default function App() {
             setPendingPt(null);
           }}
         >
-          {drawEnabled ? 'Đang bật' : 'Đã tắt'}
+          {drawEnabled ? 'Bật' : 'Tắt'}
         </button>
         <button
           className={`btn gold ${drawEnabled && drawKind === 'goalline' ? 'active' : ''}`}
@@ -694,45 +735,45 @@ export default function App() {
 
       <section className="deck-grid">
         <div className="card">
-          <h3>Góc nhìn đã đăng ký ({cameras.length})</h3>
+          <h3>Góc Cam ({cameras.length})</h3>
           <div className="row">
             {cameras.map((cam) => (
               <button
-                key={cam.peerId}
-                className={`cam-chip ${state.activeCamPeerId === cam.peerId ? 'active' : ''}`}
+                key={cam.id}
+                className={`cam-chip ${state.activeCamId === cam.id ? 'active' : ''}`}
                 onClick={() =>
                   publishState((prev) => ({
                     ...prev,
-                    activeCamPeerId: cam.peerId,
+                    activeCamId: cam.id,
                     replayMode: 'LIVE',
                   }))
                 }
               >
-                MAIN: {cam.code} — {cam.name}
+                MAIN: {cam.code} {cam.name ? `• ${cam.name}` : ''}
               </button>
             ))}
           </div>
           <div className="row">
             {cameras.map((cam) => (
               <button
-                key={`alt-${cam.peerId}`}
-                className={`cam-chip ${state.altCamPeerId === cam.peerId ? 'active' : ''}`}
+                key={`alt-${cam.id}`}
+                className={`cam-chip ${state.altCamId === cam.id ? 'active' : ''}`}
                 onClick={() =>
-                  publishState((prev) => ({ ...prev, altCamPeerId: cam.peerId }))
+                  publishState((prev) => ({ ...prev, altCamId: cam.id }))
                 }
               >
                 ALT: {cam.code}
               </button>
             ))}
           </div>
-          <div className="empty-note">Link góc live: {camUrl}</div>
+          <div className="empty-note">Link cam: {camUrl}</div>
         </div>
 
         <div className="card">
           <h3>Soi pha & Zoom</h3>
           <div className="row">
             <button className="btn active" onClick={freezeCurrentFrame}>
-              Đóng băng khung hình
+              Đóng băng
             </button>
             <button
               className="btn"
@@ -757,14 +798,14 @@ export default function App() {
         </div>
 
         <div className="card">
-          <h3>Tùy chỉnh Trận đấu, Thời gian & Logo</h3>
+          <h3>Trận đấu, Giờ & Logo</h3>
           <div className="row">
             <input
               className="input"
               style={{ flex: 1 }}
               value={state.matchTitle}
               onChange={(e) => publishState((prev) => ({ ...prev, matchTitle: e.target.value }))}
-              placeholder="Tên trận / giải đấu"
+              placeholder="Tiêu đề (tùy chọn)"
             />
             <input
               className="input"
@@ -813,7 +854,7 @@ export default function App() {
                 publishState((prev) => ({ ...prev, clockRunning: !prev.clockRunning }))
               }
             >
-              {state.clockRunning ? 'Dừng giờ' : 'Chạy giờ'}
+              {state.clockRunning ? 'Dừng' : 'Chạy'}
             </button>
           </div>
           <div className="row">
@@ -822,6 +863,7 @@ export default function App() {
               style={{ width: 78 }}
               value={state.homeTeam}
               onChange={(e) => publishState((prev) => ({ ...prev, homeTeam: e.target.value }))}
+              placeholder="Đội 1"
             />
             <input
               type="number"
@@ -846,12 +888,12 @@ export default function App() {
               style={{ width: 78 }}
               value={state.awayTeam}
               onChange={(e) => publishState((prev) => ({ ...prev, awayTeam: e.target.value }))}
+              placeholder="Đội 2"
             />
             <input
               type="color"
               value={state.accentColor}
               onChange={(e) => publishState((prev) => ({ ...prev, accentColor: e.target.value }))}
-              title="Màu viền trình chiếu"
             />
           </div>
           <div className="row">
@@ -876,7 +918,7 @@ export default function App() {
         </div>
 
         <div className="card">
-          <h3>Điều chỉnh Màn Trình Chiếu & Log VAR</h3>
+          <h3>Hiển thị & Log</h3>
           <div className="row">
             <button
               className="btn"
@@ -922,10 +964,10 @@ export default function App() {
               style={{ flex: 1 }}
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="Ghi chú quyết định..."
+              placeholder="Ghi chú..."
             />
             <button className="btn active" onClick={addLog}>
-              Lưu Log
+              Lưu
             </button>
           </div>
         </div>
